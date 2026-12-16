@@ -14,7 +14,7 @@ only every REBAL bars.
 
 Rules
 -----
-* History: per-symbol closes/highs/lows from every batch, warm-up included;
+* History: per-symbol closes/highs from every batch, warm-up included;
   no orders while warming up or before MIN_HIST bars of history.
 * Signal per symbol: EMA(FAST) above EMA(SLOW), close above EMA(SLOW),
   MOM-bar momentum above MIN_MOM, and realised volatility (stdev of hourly
@@ -70,6 +70,8 @@ ACTIVITY_NOTIONAL = 100_000_000  # $100 in micro-USDC (quote_scale 6)
 
 
 def _ema(values, span):
+    # Caller (_signal) guarantees a non-empty, positive series; the EMA is
+    # seeded with the first close and updated over the full history.
     k = 2.0 / (span + 1.0)
     out = values[0]
     for v in values[1:]:
@@ -78,6 +80,11 @@ def _ema(values, span):
 
 
 def _vol(closes, n):
+    # Guard against non-positive prices: log returns are undefined there,
+    # so report "no signal" instead of raising on a malformed bar.
+    window = closes[max(0, len(closes) - n - 1):]
+    if any(c <= 0 for c in window):
+        return None
     rets = [math.log(closes[i] / closes[i - 1]) for i in range(max(1, len(closes) - n), len(closes))]
     if len(rets) < 3:
         return None
@@ -101,6 +108,10 @@ class Strategy:
         if len(closes) < MIN_HIST or len(closes) <= MOM:
             return None
         close = closes[-1]
+        # Momentum divides by the MOM-bar-ago close; require both ends
+        # positive so a malformed zero bar cannot crash or fake a signal.
+        if close <= 0 or closes[-1 - MOM] <= 0:
+            return None
         ema_fast = _ema(closes, FAST)
         ema_slow = _ema(closes, SLOW)
         mom = close / closes[-1 - MOM] - 1.0
